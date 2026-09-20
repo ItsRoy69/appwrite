@@ -5,6 +5,8 @@ require_once __DIR__ . '/../init.php';
 use Ahc\Jwt\JWT;
 use Ahc\Jwt\JWTException;
 use Appwrite\Auth\Key;
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Bus\Events\ExecutionCompleted;
 use Appwrite\Bus\Events\RequestCompleted;
 use Appwrite\Bus\Events\RuleCreated;
@@ -250,12 +252,11 @@ function router(Http $utopia, Database $dbForPlatform, callable $getProjectDB, S
 
             // Security checks to mark authorized true
             if (!empty($cookie)) {
-                $jwt = new JWT(System::getEnv('_APP_OPENSSL_KEY_V1'), 'HS256', 3600, 0);
-
                 $payload = [];
                 try {
+                    $jwt = new JWT(SigningKey::get(), 'HS256', 3600, 0);
                     $payload = $jwt->decode($cookie);
-                } catch (JWTException $error) {
+                } catch (JWTException | SigningKeyException $error) {
                     // Authorized remains false
                 }
 

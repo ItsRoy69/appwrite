@@ -2,6 +2,7 @@
 
 namespace Appwrite\Platform\Tasks;
 
+use Appwrite\Auth\SigningKey;
 use Appwrite\ClamAV\Network;
 use Appwrite\PubSub\Adapter\Pool as PubSubPool;
 use Appwrite\Storage\Bytes;
@@ -78,8 +79,10 @@ class Doctor extends Action
             Console::log('🟢 AAAA record target is valid (' . System::getEnv('_APP_DOMAIN_TARGET_AAAA') . ')');
         }
 
-        if (System::getEnv('_APP_OPENSSL_KEY_V1') === 'your-secret-key' || empty(System::getEnv('_APP_OPENSSL_KEY_V1'))) {
-            Console::log('🔴 Not using a unique secret key for encryption');
+        if (!SigningKey::isValid()) {
+            Console::log('🔴 Not using a secure unique key for encryption (_APP_OPENSSL_KEY_V1)');
+            Console::log('🏥 Refusing to validate: generate a unique key, e.g. `openssl rand -hex 64`, and set it in .env');
+            Console::exit(1);
         } else {
             Console::log('🟢 Using a unique secret key for encryption');
         }

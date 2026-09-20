@@ -9,7 +9,6 @@ use Appwrite\Utopia\Database\Documents\User;
 use Utopia\Config\Config;
 use Utopia\Database\DateTime;
 use Utopia\Database\Document;
-use Utopia\System\System;
 
 class Key
 {
@@ -138,20 +137,66 @@ class Key
         );
 
         switch ($type) {
-            // Dynamic supported for backwards compatibility
             case API_KEY_EPHEMERAL:
-            case 'dynamic':
-                $jwtObj = new JWT(
-                    key: System::getEnv('_APP_OPENSSL_KEY_V1'),
-                    algo: 'HS256',
-                    maxAge: 86400,
-                    leeway: 0
-                );
-
                 $payload = [];
                 try {
+                    $jwtObj = new JWT(
+                        key: SigningKey::get(),
+                        algo: 'HS256',
+                        maxAge: 86400,
+                        leeway: 0
+                    );
+
                     $payload = $jwtObj->decode($secret);
-                } catch (JWTException) {
+                } catch (JWTException|SigningKeyException) {
+                    return $guestKey;
+                }
+
+                $key = $project->find(
+                    key: 'secret',
+                    find: API_KEY_EPHEMERAL.'_'.\hash('sha256', $secret),
+                    subject: 'keys'
+                );
+
+                if (!$key) {
+                    return $guestKey;
+                }
+
+                $expire = $key->getAttribute('expire');
+                if (!empty($expire) && $expire < DateTime::formatTz(DateTime::now())) {
+                    $expired = true;
+                }
+
+                $name = $key->getAttribute('name');
+
+                if (empty($name)) {
+                    $name = 'Ephemeral Key';
+                }
+
+                $scopes = \array_merge($key->getAttribute('scopes', []), $scopes);
+
+                return new Key(
+                    $project->getId(),
+                    '',
+                    '',
+                    $type,
+                    $role,
+                    $scopes,
+                    $name,
+                    $expired
+                );
+            case 'dynamic':
+                $payload = [];
+                try {
+                    $jwtObj = new JWT(
+                        key: SigningKey::get(),
+                        algo: 'HS256',
+                        maxAge: 86400,
+                        leeway: 0
+                    );
+
+                    $payload = $jwtObj->decode($secret);
+                } catch (JWTException|SigningKeyException) {
                     $expired = true;
                 }
 
@@ -163,7 +208,6 @@ class Key
                 $projectCheckDisabled = $payload['projectCheckDisabled'] ?? false;
                 $previewAuthDisabled = $payload['previewAuthDisabled'] ?? false;
                 $deploymentStatusIgnored = $payload['deploymentStatusIgnored'] ?? false;
-                $scopes = \array_merge($payload['scopes'] ?? [], $scopes);
 
                 if (!$projectCheckDisabled && $projectId !== $project->getId()) {
                     return $guestKey;

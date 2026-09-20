@@ -1,8 +1,11 @@
 <?php
 
 require_once __DIR__ . '/init.php';
+
 $registerWorkerMessageResources = require __DIR__ . '/init/worker/message.php';
 
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Certificates\LetsEncrypt;
 use Appwrite\Platform\Appwrite;
 use Appwrite\Workers\Jobs;
@@ -20,6 +23,13 @@ use Utopia\System\System;
 
 Runtime::enableCoroutine();
 require_once __DIR__ . '/init/span.php';
+
+try {
+    SigningKey::get();
+} catch (SigningKeyException $error) {
+    Console::error('Refusing to start: ' . $error->getMessage());
+    Console::exit(1);
+}
 
 global $container;
 $container->set('pools', function ($register) {

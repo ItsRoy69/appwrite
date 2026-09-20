@@ -4,6 +4,8 @@ namespace Appwrite\Platform\Modules\Storage\Http\Buckets\Files\Push;
 
 use Ahc\Jwt\JWT;
 use Ahc\Jwt\JWTException;
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Extend\Exception;
 use Appwrite\OpenSSL\OpenSSL;
 use Appwrite\Utopia\Database\Documents\User;
@@ -71,18 +73,33 @@ class Get extends Action
         Authorization $authorization,
         User $user
     ) {
-        $decoder = new JWT(System::getEnv('_APP_OPENSSL_KEY_V1'), 'HS256', 3600, 0);
-
         try {
+            $decoder = new JWT(SigningKey::get(), 'HS256', 3600, 0);
             $decoded = $decoder->decode($jwt);
-        } catch (JWTException) {
+        } catch (JWTException|SigningKeyException) {
+            throw new Exception(Exception::USER_UNAUTHORIZED);
+        }
+        $tokenId = $decoded['tokenId'] ?? '';
+        if (
+            ($decoded['purpose'] ?? '') !== 'storage.push'
+            || !is_string($tokenId)
+            || $tokenId === ''
+            || ($decoded['projectId'] ?? '') !== $project->getId()
+            || ($decoded['bucketId'] ?? '') !== $bucketId
+            || ($decoded['fileId'] ?? '') !== $fileId
+            || empty($decoded['exp'])
+            || !is_int($decoded['exp'])
+        ) {
             throw new Exception(Exception::USER_UNAUTHORIZED);
         }
 
+        $resourceToken = $authorization->skip(fn () => $dbForProject->getDocument('resourceTokens', $tokenId));
         if (
-            $decoded['projectId'] !== $project->getId() ||
-            $decoded['bucketId'] !== $bucketId ||
-            $decoded['fileId'] !== $fileId
+            $resourceToken->isEmpty()
+            || $resourceToken->getAttribute('resourceType') !== TOKENS_RESOURCE_TYPE_FILES
+            || $resourceToken->getAttribute('resourceId') !== $bucketId . ':' . $fileId
+            || $resourceToken->getAttribute('expire') === null
+            || new \DateTime($resourceToken->getAttribute('expire')) < new \DateTime()
         ) {
             throw new Exception(Exception::USER_UNAUTHORIZED);
         }

@@ -16,6 +16,8 @@ use Utopia\Database\Database;
 use Utopia\Database\DateTime as DatabaseDateTime;
 use Utopia\Database\Document;
 use Utopia\Database\Helpers\ID;
+use Utopia\Database\Query;
+use Utopia\Database\Validator\Authorization;
 use Utopia\Database\Validator\UID;
 use Utopia\Platform\Enum;
 use Utopia\Platform\Scope\HTTP;
@@ -58,7 +60,7 @@ class Create extends Action
                     new SDKResponse(
                         code: Response::STATUS_CODE_CREATED,
                         model: Response::MODEL_EPHEMERAL_KEY,
-                    )
+                    ),
                 ],
             ))
             ->param('projectId', '', new UID(), 'Project unique ID.')
@@ -70,6 +72,7 @@ class Create extends Action
             ->inject('team')
             ->inject('apiKey')
             ->inject('auditContext')
+            ->inject('authorization')
             ->callback($this->action(...));
     }
 
@@ -83,6 +86,7 @@ class Create extends Action
         Document $team,
         ?Key $apiKey,
         AuditContext $auditContext,
+        Authorization $authorization,
     ) {
         $project = $this->getProject($projectId, $team, $dbForPlatform, $apiKey);
 
@@ -95,28 +99,48 @@ class Create extends Action
 
         $secret = $jwt->encode([
             'projectId' => $project->getId(),
-            'scopes' => $scopes
+            'scopes' => $scopes,
         ]);
 
         $now = new \DateTime();
         $expire = $now->add(new \DateInterval('PT' . $duration . 'S'))->format('Y-m-d\TH:i:s.u\Z');
 
+        $authorization->skip(fn () => $dbForPlatform->deleteDocuments(
+            'keys',
+            [
+                Query::equal('resourceType', ['projects']),
+                Query::equal('resourceInternalId', [$project->getSequence()]),
+                Query::equal('name', ['']),
+                Query::lessThan('expire', DatabaseDateTime::format(new \DateTime())),
+            ]
+        ));
+
         $key = new Document([
             '$id' => $keyId,
+            '$permissions' => [],
             '$createdAt' => DatabaseDateTime::now(),
             '$updatedAt' => DatabaseDateTime::now(),
+            'resourceInternalId' => $project->getSequence(),
+            'resourceId' => $project->getId(),
+            'resourceType' => 'projects',
             'name' => '',
             'scopes' => $scopes,
             'expire' => $expire,
             'sdks' => [],
             'accessedAt' => null,
-            'secret' => API_KEY_EPHEMERAL . '_' . $secret,
+            'secret' => API_KEY_EPHEMERAL . '_' . \hash('sha256', $secret),
         ]);
+
+        $authorization->skip(fn () => $dbForPlatform->createDocument('keys', $key));
+        $authorization->skip(fn () => $dbForPlatform->purgeCachedDocument('projects', $project->getId()));
 
         $queueForEvents->setParam('keyId', $key->getId());
 
+        $responseKey = new Document($key->getArrayCopy());
+        $responseKey->setAttribute('secret', API_KEY_EPHEMERAL . '_' . $secret);
+
         $response
             ->setStatusCode(Response::STATUS_CODE_CREATED)
-            ->dynamic($key, Response::MODEL_EPHEMERAL_KEY);
+            ->dynamic($responseKey, Response::MODEL_EPHEMERAL_KEY);
     }
 }

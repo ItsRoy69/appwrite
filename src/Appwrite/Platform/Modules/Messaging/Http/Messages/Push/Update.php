@@ -3,6 +3,7 @@
 namespace Appwrite\Platform\Modules\Messaging\Http\Messages\Push;
 
 use Ahc\Jwt\JWT;
+use Appwrite\Auth\SigningKey;
 use Appwrite\Event\Event;
 use Appwrite\Event\Message\Messaging as MessagingMessage;
 use Appwrite\Event\Publisher\Messaging as MessagingPublisher;
@@ -13,9 +14,11 @@ use Appwrite\SDK\Method;
 use Appwrite\SDK\Response as SDKResponse;
 use Appwrite\Utopia\Database\Validator\CompoundUID;
 use Appwrite\Utopia\Response;
+use Utopia\Auth\Proofs\Token;
 use Utopia\Database\Database;
 use Utopia\Database\DateTime;
 use Utopia\Database\Document;
+use Utopia\Database\Helpers\ID;
 use Utopia\Database\Validator\Datetime as DatetimeValidator;
 use Utopia\Database\Validator\UID;
 use Utopia\Platform\Action;
@@ -301,15 +304,24 @@ class Update extends Action
             }
 
             $scheduleTime = $currentScheduledAt ?? $scheduledAt;
-            if (!\is_null($scheduleTime)) {
-                $expiry = (new \DateTime($scheduleTime))->add(new \DateInterval('P15D'))->format('U');
-            } else {
-                $expiry = (new \DateTime())->add(new \DateInterval('P15D'))->format('U');
-            }
+            $expiresAt = !\is_null($scheduleTime)
+                ? (new \DateTime($scheduleTime))->add(new \DateInterval('P15D'))
+                : (new \DateTime())->add(new \DateInterval('P15D'));
 
-            $encoder = new JWT(System::getEnv('_APP_OPENSSL_KEY_V1'), 'HS256', \intval($expiry), 0);
+            $token = $dbForProject->createDocument('resourceTokens', new Document([
+                '$id' => ID::unique(),
+                'secret' => (new Token(128))->generate(),
+                'resourceId' => $bucket->getId() . ':' . $file->getId(),
+                'resourceInternalId' => $bucket->getSequence() . ':' . $file->getSequence(),
+                'resourceType' => TOKENS_RESOURCE_TYPE_FILES,
+                'expire' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
+            ]));
+
+            $encoder = new JWT(SigningKey::get(), 'HS256', max(1, $expiresAt->getTimestamp() - time()), 0);
 
             $jwt = $encoder->encode([
+                'purpose' => 'storage.push',
+                'tokenId' => $token->getId(),
                 'bucketId' => $bucket->getId(),
                 'fileId' => $file->getId(),
                 'projectId' => $project->getId(),

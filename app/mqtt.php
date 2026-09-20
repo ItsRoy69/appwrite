@@ -1,5 +1,7 @@
 <?php
 
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Messaging\Adapter\Mqtt;
 use Appwrite\Mqtt\Handler;
 use Appwrite\PubSub\Adapter\Pool as PubSubPool;
@@ -24,6 +26,13 @@ use Utopia\Span\Span;
 use Utopia\System\System;
 
 require_once __DIR__ . '/init.php';
+
+try {
+    SigningKey::get();
+} catch (SigningKeyException $error) {
+    Console::error('Refusing to start: ' . $error->getMessage());
+    Console::exit(1);
+}
 
 require_once __DIR__ . '/init/span.php';
 

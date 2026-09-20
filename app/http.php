@@ -1,10 +1,13 @@
 <?php
 
 require_once __DIR__ . '/init.php';
+
 require_once __DIR__ . '/init/span.php';
 
 $setRequestContext = require __DIR__ . '/init/resources/request.php';
 
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Geo\Geo;
 use Appwrite\Utopia\Request;
 use Appwrite\Utopia\Response;
@@ -29,6 +32,13 @@ use Utopia\Http\Files;
 use Utopia\Http\Http;
 use Utopia\Span\Span;
 use Utopia\System\System;
+
+try {
+    SigningKey::get();
+} catch (SigningKeyException $error) {
+    Console::error('Refusing to start: ' . $error->getMessage());
+    Console::exit(1);
+}
 
 $files = new Files();
 $files->load(__DIR__ . '/../public');

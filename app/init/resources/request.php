@@ -3,6 +3,8 @@
 use Ahc\Jwt\JWT;
 use Ahc\Jwt\JWTException;
 use Appwrite\Auth\Key;
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Auth\Validator\PasswordPwned\Appwrite as PasswordPwnedAppwrite;
 use Appwrite\Auth\Validator\PasswordPwned\HIBP as PasswordPwnedHIBP;
 use Appwrite\Auth\Validator\PasswordPwned\Mock as PasswordPwnedMock;
@@ -519,10 +521,10 @@ return function (Container $context): void {
                 throw new Exception(Exception::USER_JWT_AND_COOKIE_SET);
             }
 
-            $jwt = new JWT(System::getEnv('_APP_OPENSSL_KEY_V1'), 'HS256', 3600, 0);
             try {
+                $jwt = new JWT(SigningKey::get(), 'HS256', 3600, 0);
                 $payload = $jwt->decode($authJWT);
-            } catch (JWTException $error) {
+            } catch (JWTException | SigningKeyException $error) {
                 throw new Exception(Exception::USER_JWT_INVALID, 'Failed to verify JWT. ' . $error->getMessage());
             }
 
@@ -537,7 +539,7 @@ return function (Container $context): void {
                 }
             }
             $jwtSessionId = $payload['sessionId'] ?? '';
-            if (! empty($jwtSessionId) && ! $user->sessionActive($jwtSessionId)) { // Match JWT to active session
+            if (empty($jwtSessionId) || ! $user->sessionActive($jwtSessionId)) { // Match JWT to active session
                 $user = new User([]);
             }
         }
@@ -1058,12 +1060,10 @@ return function (Container $context): void {
         }
 
         if (! empty($tokenJWT) && ! $project->isEmpty()) { // JWT authentication
-            // Use a large but reasonable maxAge to avoid auto-exp when token has no expiry
-            $jwt = new JWT(System::getEnv('_APP_OPENSSL_KEY_V1'), RESOURCE_TOKEN_ALGORITHM, RESOURCE_TOKEN_MAX_AGE, RESOURCE_TOKEN_LEEWAY); // Instantiate with key, algo, maxAge and leeway.
-
             try {
+                $jwt = new JWT(SigningKey::get(), RESOURCE_TOKEN_ALGORITHM, RESOURCE_TOKEN_MAX_AGE, RESOURCE_TOKEN_LEEWAY); // Instantiate with key, algo, maxAge and leeway.
                 $payload = $jwt->decode($tokenJWT);
-            } catch (JWTException $error) {
+            } catch (JWTException | SigningKeyException $error) {
                 return new Document([]);
             }
 

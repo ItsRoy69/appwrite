@@ -1,5 +1,7 @@
 <?php
 
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Event\Event as QueueEvent;
 use Appwrite\Event\Message\Usage as UsageMessage;
 use Appwrite\Event\Publisher\Usage as UsagePublisher;
@@ -58,6 +60,13 @@ use Utopia\Telemetry\Adapter\None as NoTelemetry;
 use Utopia\WebSocket\Server;
 
 require_once __DIR__ . '/init.php';
+
+try {
+    SigningKey::get();
+} catch (SigningKeyException $error) {
+    Console::error('Refusing to start: ' . $error->getMessage());
+    Console::exit(1);
+}
 
 if (System::getEnv('_APP_EDITION', 'self-hosted') === 'self-hosted') {
     require_once __DIR__ . '/init/span.php';

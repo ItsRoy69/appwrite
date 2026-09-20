@@ -3,6 +3,8 @@
 use Ahc\Jwt\JWT;
 use Ahc\Jwt\JWTException;
 use Appwrite\Extend\Exception;
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Network\Platform;
 use Appwrite\Network\Validator\Origin;
 use Appwrite\Utopia\Database\Documents\User;
@@ -227,11 +229,10 @@ return function (Container $container): void {
                 throw new Exception(Exception::USER_JWT_AND_COOKIE_SET);
             }
 
-            $jwt = new JWT(System::getEnv('_APP_OPENSSL_KEY_V1'), 'HS256', 3600, 0);
-
             try {
+                $jwt = new JWT(SigningKey::get(), 'HS256', 3600, 0);
                 $payload = $jwt->decode($authJWT);
-            } catch (JWTException $error) {
+            } catch (JWTException | SigningKeyException $error) {
                 throw new Exception(Exception::USER_JWT_INVALID, 'Failed to verify JWT. ' . $error->getMessage());
             }
 
@@ -247,7 +248,7 @@ return function (Container $container): void {
             }
 
             $jwtSessionId = $payload['sessionId'] ?? '';
-            if (!empty($jwtSessionId) && !$user->sessionActive($jwtSessionId)) {
+            if (empty($jwtSessionId) || !$user->sessionActive($jwtSessionId)) {
                 $user = new User([]);
             }
         }

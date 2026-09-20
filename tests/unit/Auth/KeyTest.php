@@ -6,6 +6,8 @@ namespace Tests\Unit\Auth;
 
 use Ahc\Jwt\JWT;
 use Appwrite\Auth\Key;
+use Appwrite\Auth\SigningKey;
+use Appwrite\Auth\SigningKeyException;
 use Appwrite\Utopia\Database\Documents\User;
 use PHPUnit\Framework\TestCase;
 use Utopia\Config\Config;
@@ -14,7 +16,78 @@ use Utopia\System\System;
 
 final class KeyTest extends TestCase
 {
-    public function testDecode(): void
+    private const TEST_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    private string|false $previousKey;
+
+    protected function setUp(): void
+    {
+        $this->previousKey = getenv('_APP_OPENSSL_KEY_V1');
+        putenv('_APP_OPENSSL_KEY_V1=' . self::TEST_KEY);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv($this->previousKey === false ? '_APP_OPENSSL_KEY_V1' : '_APP_OPENSSL_KEY_V1='.$this->previousKey);
+    }
+
+    public function testSigningKey(): void
+    {
+        $this->assertTrue(SigningKey::isValid(self::TEST_KEY));
+        $this->assertFalse(SigningKey::isValid('your-secret-key'));
+        $this->assertFalse(SigningKey::isValid('short'));
+        $this->assertFalse(SigningKey::isValid(''));
+        $this->assertFalse(SigningKey::isValid('  your-secret-key  '));
+
+        $this->expectException(SigningKeyException::class);
+        SigningKey::get('Your-Secret-Key');
+    }
+
+    public function testDecodeEphemeralWithInsecureKeyFailsClosed(): void
+    {
+        $projectId = 'test';
+        $scopes = ['databases.read'];
+        $guestRoleScopes = Config::getParam('roles', [])[User::ROLE_GUESTS]['scopes'];
+
+        foreach (['your-secret-key', 'too-short'] as $insecureKey) {
+            putenv('_APP_OPENSSL_KEY_V1='.$insecureKey);
+
+            $key = self::generateKey($projectId, false, $scopes);
+            $decoded = Key::decode(
+                project: new Document(['$id' => $projectId]),
+                team: new Document(),
+                user: new Document(),
+                key: $key,
+            );
+
+            putenv('_APP_OPENSSL_KEY_V1=' . self::TEST_KEY);
+
+            $this->assertSame(API_KEY_EPHEMERAL, $decoded->getType());
+            $this->assertSame(User::ROLE_GUESTS, $decoded->getRole());
+            $this->assertEquals($guestRoleScopes, $decoded->getScopes());
+            $this->assertSame('UNKNOWN', $decoded->getName());
+        }
+    }
+
+    public function testDecodeDynamicKeyDoesNotTrustPayloadScopes(): void
+    {
+        $jwt = new JWT(self::TEST_KEY, 'HS256', 3600, 0);
+        $key = 'dynamic_' . $jwt->encode([
+            'projectId' => 'test',
+            'scopes' => ['databases.write'],
+        ]);
+
+        $decoded = Key::decode(
+            project: new Document(['$id' => 'test']),
+            team: new Document(),
+            user: new Document(),
+            key: $key,
+        );
+
+        $this->assertNotContains('databases.write', $decoded->getScopes());
+    }
+
+    public function test_decode(): void
     {
         // Decode ephemeral key
         $projectId = 'test';
@@ -29,7 +102,9 @@ final class KeyTest extends TestCase
 
         $key = self::generateKey($projectId, $usage, $scopes);
         $decoded = Key::decode(
-            project: new Document(['$id' => $projectId]),
+            project: new Document(['$id' => $projectId, 'keys' => [
+                self::ephemeralCard($key, $scopes),
+            ]]),
             team: new Document(),
             user: new Document(),
             key: $key,
@@ -42,19 +117,16 @@ final class KeyTest extends TestCase
         $this->assertSame(User::ROLE_KEYS, $decoded->getRole());
         $this->assertEquals(\array_merge($scopes, $roleScopes), $decoded->getScopes());
         $this->assertSame('Ephemeral Key', $decoded->getName());
-
-        // Decode ephemeral key with extras
         $extra = [
+            'scopes' => ['buckets.write', 'files.write'],
             'disabledMetrics' => ['metric123'],
             'hostnameOverride' => true,
-            'bannerDisabled' => true,
-            'projectCheckDisabled' => true,
-            'previewAuthDisabled' => true,
-            'deploymentStatusIgnored' => true,
         ];
         $key = self::generateKey($projectId, $usage, $scopes, extra: $extra);
         $decoded = Key::decode(
-            project: new Document(['$id' => $projectId]),
+            project: new Document(['$id' => $projectId, 'keys' => [
+                self::ephemeralCard($key, $scopes),
+            ]]),
             team: new Document(),
             user: new Document(),
             key: $key,
@@ -66,12 +138,8 @@ final class KeyTest extends TestCase
         $this->assertSame(User::ROLE_KEYS, $decoded->getRole());
         $this->assertEquals(\array_merge($scopes, $roleScopes), $decoded->getScopes());
         $this->assertSame('Ephemeral Key', $decoded->getName());
-        $this->assertSame(['metric123'], $decoded->getDisabledMetrics());
-        $this->assertEquals(true, $decoded->getHostnameOverride());
-        $this->assertEquals(true, $decoded->isBannerDisabled());
-        $this->assertEquals(true, $decoded->isProjectCheckDisabled());
-        $this->assertEquals(true, $decoded->isPreviewAuthDisabled());
-        $this->assertEquals(true, $decoded->isDeploymentStatusIgnored());
+        $this->assertSame([], $decoded->getDisabledMetrics());
+        $this->assertEquals(false, $decoded->getHostnameOverride());
 
         // Decode invalid ephemeral key
         $invalidKey = API_KEY_EPHEMERAL . '_invalid_jwt_token';
@@ -106,6 +174,34 @@ final class KeyTest extends TestCase
         $this->assertEquals($guestRoleScopes, $decoded->getScopes());
         $this->assertSame('UNKNOWN', $decoded->getName());
 
+        $key = self::generateKey($projectId, $usage, $scopes);
+        $decoded = Key::decode(
+            project: new Document(['$id' => $projectId]),
+            team: new Document(),
+            user: new Document(),
+            key: $key,
+        );
+        $this->assertSame(API_KEY_EPHEMERAL, $decoded->getType());
+        $this->assertSame(User::ROLE_GUESTS, $decoded->getRole());
+        $this->assertEquals($guestRoleScopes, $decoded->getScopes());
+        $this->assertSame('UNKNOWN', $decoded->getName());
+
+        // Decode a valid ephemeral key whose server-side card is expired
+        $key = self::generateKey($projectId, $usage, $scopes);
+        $decoded = Key::decode(
+            project: new Document(['$id' => $projectId, 'keys' => [
+                self::ephemeralCard($key, $scopes, expire: '2020-01-01T00:00:00.000Z'),
+            ]]),
+            team: new Document(),
+            user: new Document(),
+            key: $key,
+        );
+        $this->assertEquals(true, $decoded->isExpired());
+        $this->assertSame(API_KEY_EPHEMERAL, $decoded->getType());
+        $this->assertSame(User::ROLE_KEYS, $decoded->getRole());
+        $this->assertEquals(\array_merge($scopes, $roleScopes), $decoded->getScopes());
+        $this->assertSame('Ephemeral Key', $decoded->getName());
+
         // Decode standard key
         $scopes = ['custom.write'];
         $decoded = Key::decode(
@@ -114,8 +210,8 @@ final class KeyTest extends TestCase
                     'secret' => 'standard_abcd1234',
                     'expire' => null,
                     'name' => 'Standard key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             team: new Document(),
             user: new Document(),
@@ -137,8 +233,8 @@ final class KeyTest extends TestCase
                     'secret' => 'abcd1234',
                     'expire' => null,
                     'name' => 'Standard key',
-                    'scopes' => ['custom.write']
-                ])
+                    'scopes' => ['custom.write'],
+                ]),
             ]]),
             team: new Document(),
             user: new Document(),
@@ -160,8 +256,8 @@ final class KeyTest extends TestCase
                     'secret' => 'standard_abcd1234',
                     'expire' => null,
                     'name' => 'Standard key',
-                    'scopes' => ['custom.write']
-                ])
+                    'scopes' => ['custom.write'],
+                ]),
             ]]),
             team: new Document(),
             user: new Document(),
@@ -184,8 +280,8 @@ final class KeyTest extends TestCase
                     'secret' => 'standard_abcd1234',
                     'expire' => $yesterday,
                     'name' => 'Standard key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             team: new Document(),
             user: new Document(),
@@ -211,8 +307,8 @@ final class KeyTest extends TestCase
                     'secret' => 'account_abcd1234',
                     'expire' => null,
                     'name' => 'Account key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             key: 'account_abcd1234',
         );
@@ -234,8 +330,8 @@ final class KeyTest extends TestCase
                     'secret' => 'account_abcd1234',
                     'expire' => null,
                     'name' => 'Account key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             key: 'account_efgh5678',
         );
@@ -257,8 +353,8 @@ final class KeyTest extends TestCase
                     'secret' => 'account_abcd1234',
                     'expire' => $yesterday,
                     'name' => 'Account key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             key: 'account_abcd1234',
         );
@@ -281,8 +377,8 @@ final class KeyTest extends TestCase
                     'secret' => 'organization_abcd1234',
                     'expire' => null,
                     'name' => 'Organization key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             user: new Document(),
             key: 'organization_abcd1234',
@@ -304,8 +400,8 @@ final class KeyTest extends TestCase
                     'secret' => 'organization_abcd1234',
                     'expire' => null,
                     'name' => 'Organization key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             user: new Document(),
             key: 'organization_efgh5678',
@@ -327,8 +423,8 @@ final class KeyTest extends TestCase
                     'secret' => 'organization_abcd1234',
                     'expire' => $yesterday,
                     'name' => 'Organization key',
-                    'scopes' => $scopes
-                ])
+                    'scopes' => $scopes,
+                ]),
             ]]),
             user: new Document(),
             key: 'organization_abcd1234',
@@ -341,6 +437,16 @@ final class KeyTest extends TestCase
         $this->assertSame(User::ROLE_KEYS, $decoded->getRole());
         $this->assertSame($scopes, $decoded->getScopes());
         $this->assertSame('Organization key', $decoded->getName());
+    }
+
+    private static function ephemeralCard(string $token, array $scopes, ?string $expire = null): Document
+    {
+        return new Document([
+            'secret' => API_KEY_EPHEMERAL . '_' . \hash('sha256', \explode('_', $token, 2)[1]),
+            'scopes' => $scopes,
+            'expire' => $expire,
+            'name' => '',
+        ]);
     }
 
     private static function generateKey(

@@ -2,6 +2,7 @@
 
 namespace Appwrite\Platform\Installer\Http\Installer;
 
+use Appwrite\Auth\SigningKey;
 use Appwrite\Auth\Validator\Password;
 use Appwrite\Platform\Installer\Runtime\Config;
 use Appwrite\Platform\Installer\Runtime\State;
@@ -113,6 +114,11 @@ class Install extends Action
 
         if ($opensslKey === '' && !$config->isUpgrade()) {
             $this->sendBadRequest($response, $swooleResponse, $wantsStream, 'Secret key is required');
+            return;
+        }
+
+        if ($opensslKey !== '' && !SigningKey::isValid($opensslKey)) {
+            $this->sendBadRequest($response, $swooleResponse, $wantsStream, 'Secret key is insecure. Generate a unique key, e.g. `openssl rand -hex 64`.');
             return;
         }
 
